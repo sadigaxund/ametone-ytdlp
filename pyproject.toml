@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ametone-ytdlp"
+version = "1.0.0"
+description = "YouTube links and search for Ametone, through yt-dlp (an Ametone source plugin)"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+# Ametone itself is not a dependency: the plugin is installed into a running Ametone, which checks the plugin API
+# version (Source.api) when it loads it.
+dependencies = ["yt-dlp[default]"]
+
+[project.entry-points."ametone.sources"]
+ytdlp = "ametone_ytdlp:Source"
+
+[project.urls]
+Source = "https://github.com/sadigaxund/ametone-ytdlp"
+Ametone = "https://github.com/sadigaxund/Ametone"
+
+[tool.setuptools]
+packages = ["ametone_ytdlp"]

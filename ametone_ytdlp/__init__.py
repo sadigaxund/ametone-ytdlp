@@ -1,0 +1,156 @@
+"""YouTube links and search for Ametone, through yt-dlp.
+
+An Ametone source plugin (plugin API 1; the interface is described in Ametone's `backend/ametone/sources.py`).
+Item ids are YouTube video ids, as Ametone always used, so tracks saved before the plugin split keep their identity.
+"""
+import os
+import re
+import urllib.request
+from typing import Callable, Optional
+from urllib.parse import parse_qs, urlparse
+
+__version__ = "1.0.0"
+
+_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
+_VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m|\[[0-9;]*m")
+_PREFIX = re.compile(r"^(?:Failed to extract video info:\s*)?(?:ERROR:\s*)?(?:\[[\w:]+\]\s*)?(?:[\w-]{11}:\s*)?")
+
+# (pattern in yt-dlp's message, what the user is told). First match wins.
+_REASONS = [
+    ("confirm your age", "This video is age-restricted: YouTube only plays it to signed-in accounts, so it can't be fetched."),
+    ("not a bot", "YouTube is asking this server to sign in to prove it isn't a bot. Try again later."),
+    ("private video", "This video is private."),
+    ("members-only", "This video is for channel members only."),
+    ("join this channel", "This video is for channel members only."),
+    ("in your country", "This video is blocked in the server's country."),
+    ("premieres in", "This video hasn't premiered yet."),
+    ("live event will begin", "This live stream hasn't started yet."),
+    ("video unavailable", "This video is unavailable (removed, or blocked by its owner)."),
+    ("requested format is not available", "YouTube offers no audio format for this video."),
+    ("unable to download webpage", "Couldn't reach YouTube. Check the server's internet connection."),
+    ("timed out", "YouTube took too long to answer. Try again."),
+]
+
+
+def _ydl(**opts):
+    import yt_dlp  # imported on first use: loading the plugin stays quick
+    return yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, **opts})
+
+
+class Source:
+    api = 1
+    id = "ytdlp"
+    name = "YouTube"
+    hint = "Paste a YouTube link or type search terms"
+
+    def item_id(self, url: str) -> Optional[str]:
+        try:
+            p = urlparse(url.strip() if "://" in url else "https://" + url.strip())
+        except Exception:
+            return None
+        host = (p.hostname or "").lower()
+        if host not in _HOSTS:
+            return None
+        if p.scheme not in ("http", "https"):
+            raise ValueError(f"Invalid URL scheme: {p.scheme}. Only http/https allowed.")
+        vid = None
+        parts = [x for x in p.path.split("/") if x]
+        if host.endswith("youtu.be"):
+            vid = parts[0] if parts else None
+        elif "watch" in p.path:
+            vid = (parse_qs(p.query).get("v") or [None])[0]
+        else:
+            for i, part in enumerate(parts):
+                if part in ("embed", "v", "shorts", "live") and i + 1 < len(parts):
+                    vid = parts[i + 1]
+                    break
+        if not vid:
+            raise ValueError("Could not find a video in this YouTube link.")
+        if not _VID.match(vid):
+            raise ValueError(f"Invalid YouTube video id: {vid}")
+        return vid
+
+    def info(self, url: str) -> dict:
+        try:
+            with _ydl() as y:
+                i = y.extract_info(url, download=False)
+        except Exception as e:
+            raise RuntimeError(f"Failed to extract video info: {e}")
+        return {
+            "title": i.get("title"),
+            "thumbnail": i.get("thumbnail"),
+            "duration": i.get("duration"),
+            "author": i.get("uploader"),
+            "view_count": i.get("view_count"),
+            "upload_date": i.get("upload_date"),  # YYYYMMDD
+            "channel_id": i.get("channel_id"),
+            "artist_ref": i.get("channel_id"),
+        }
+
+    def search(self, query: str, limit: int = 30) -> list:
+        out = []
+        with _ydl(extract_flat=True, skip_download=True) as y:
+            res = y.extract_info(f"ytsearch{int(limit)}:{query}", download=False)
+        for e in res.get("entries") or []:
+            vid = (e or {}).get("id")
+            if not vid:
+                continue
+            thumbs = e.get("thumbnails") or []
+            out.append({
+                "id": vid,
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "title": e.get("title"),
+                "author": e.get("uploader") or e.get("channel"),
+                "duration": e.get("duration"),
+                "thumbnail": thumbs[-1].get("url") if thumbs else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            })
+        return out
+
+    def fetch(self, url: str, dest_dir: str, item_id: str, progress: Callable[[float], None]) -> str:
+        def hook(d):
+            if d["status"] == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                if total:
+                    progress(min(99.0, d.get("downloaded_bytes", 0) / total * 100.0))
+            elif d["status"] == "finished":
+                progress(100.0)
+
+        # The highest-bitrate audio-only stream (usually ~160 kbps Opus), whatever its container; the muxed 'best'
+        # is a last resort for videos without an audio-only format.
+        with _ydl(format="bestaudio/bestaudio*/best", format_sort=["abr", "asr"],
+                  outtmpl=os.path.join(dest_dir, f"{item_id}.%(ext)s"), progress_hooks=[hook]) as y:
+            i = y.extract_info(url, download=True)
+            return y.prepare_filename(i)
+
+    def artist_image(self, channel_id) -> Optional[bytes]:
+        """The channel's profile picture (uncropped when offered), as downloaded."""
+        with _ydl(extract_flat=True, skip_download=True, playlist_items="0") as y:
+            i = y.extract_info(f"https://www.youtube.com/channel/{channel_id}", download=False, process=False)
+        thumbs = i.get("thumbnails") or []
+        pic = next((t for t in thumbs if t.get("id") == "avatar_uncropped"), None)
+        if pic is None:
+            sq = [t for t in thumbs if t.get("width") and t.get("height") and 0.9 <= t["width"] / t["height"] <= 1.1]
+            sq.sort(key=lambda t: t["width"], reverse=True)
+            pic = sq[0] if sq else None
+        if not pic or not pic.get("url"):
+            return None
+        with urllib.request.urlopen(pic["url"], timeout=15) as r:
+            return r.read()
+
+    def friendly_error(self, e) -> Optional[str]:
+        """A yt-dlp failure as one plain sentence; None when it isn't one."""
+        mod = type(e).__module__ or ""
+        msg = _ANSI.sub("", str(e)).strip()
+        low = msg.lower()
+        ours = mod.startswith("yt_dlp") or "failed to extract video info" in low or "[youtube]" in low or "error:" in low
+        if not ours:
+            return None
+        if "403" in msg and "forbidden" in low:
+            return "YouTube refused the download (HTTP 403). yt-dlp may be outdated: update plugins in Settings › Plugins."
+        for needle, text in _REASONS:
+            if needle in low:
+                return text
+        msg = _PREFIX.sub("", msg)
+        msg = re.split(r"\s+(?:Use|See|Please report)\s+--?|\s+Use --", msg)[0].strip()
+        return msg[:300] or "Something went wrong talking to YouTube."

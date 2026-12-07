@@ -38,6 +38,15 @@ def _ydl(**opts):
     return yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, **opts})
 
 
+def _download_image(url: str) -> Optional[bytes]:
+    """A picture from the web: https only (a page could name file:// or another scheme), at most 20 MB."""
+    if not str(url).lower().startswith("https://"):
+        return None
+    with urllib.request.urlopen(url, timeout=15) as r:
+        data = r.read(20 * 1024 * 1024 + 1)
+    return data if 0 < len(data) <= 20 * 1024 * 1024 else None
+
+
 class Source:
     api = 1
     id = "ytdlp"
@@ -135,8 +144,24 @@ class Source:
             pic = sq[0] if sq else None
         if not pic or not pic.get("url"):
             return None
-        with urllib.request.urlopen(pic["url"], timeout=15) as r:
-            return r.read()
+        return _download_image(pic["url"])
+
+    def cover(self, url: str) -> Optional[bytes]:
+        """The video's thumbnail: the best one yt-dlp lists that exists (not every size exists for every video)."""
+        with _ydl() as y:
+            i = y.extract_info(url, download=False, process=False)
+        thumbs = [t for t in (i.get("thumbnails") or []) if t.get("url")]
+        thumbs.sort(key=lambda t: (t.get("preference") or 0, t.get("width") or 0), reverse=True)
+        # Largest first; old videos lack the big sizes, so the page's own pick (always there) ends the list.
+        urls = [t["url"] for t in thumbs][:10] + [i.get("thumbnail")]
+        for pic in [u for u in urls if u]:
+            try:
+                data = _download_image(pic)
+            except Exception:
+                continue
+            if data:
+                return data
+        return None
 
     def friendly_error(self, e) -> Optional[str]:
         """A yt-dlp failure as one plain sentence; None when it isn't one."""

@@ -9,7 +9,7 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.0.0"
+__version__ = "1.1.1"
 
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
 _VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -148,8 +148,9 @@ class Source:
 
     def cover(self, url: str) -> Optional[bytes]:
         """The video's thumbnail: the best one yt-dlp lists that exists (not every size exists for every video)."""
+        # The video's own address: for a link with a playlist in it (&list=) this quick look names no picture at all.
         with _ydl() as y:
-            i = y.extract_info(url, download=False, process=False)
+            i = y.extract_info(f"https://www.youtube.com/watch?v={self.item_id(url)}", download=False, process=False)
         thumbs = [t for t in (i.get("thumbnails") or []) if t.get("url")]
         thumbs.sort(key=lambda t: (t.get("preference") or 0, t.get("width") or 0), reverse=True)
         # Largest first; old videos lack the big sizes, so the page's own pick (always there) ends the list.

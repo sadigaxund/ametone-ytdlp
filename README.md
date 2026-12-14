@@ -3,6 +3,9 @@
 A source plugin for [Ametone](https://github.com/sadigaxund/Ametone): paste a YouTube link or type search terms in
 Ametone's Import tab, and the server fetches the audio with [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
+A link to a playlist lists its tracks to pick from (the first 500). A link to a video opens that video, also when it
+names a playlist too.
+
 Only download what you have the right to keep.
 
 ## Install

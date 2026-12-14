@@ -9,10 +9,12 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
 _VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_LIST = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+LIST_MAX = 500  # tracks of a playlist; Ametone shows no more
 _ANSI = re.compile(r"\x1b\[[0-9;]*m|\[[0-9;]*m")
 _PREFIX = re.compile(r"^(?:Failed to extract video info:\s*)?(?:ERROR:\s*)?(?:\[[\w:]+\]\s*)?(?:[\w-]{11}:\s*)?")
 
@@ -45,6 +47,29 @@ def _download_image(url: str) -> Optional[bytes]:
     with urllib.request.urlopen(url, timeout=15) as r:
         data = r.read(20 * 1024 * 1024 + 1)
     return data if 0 < len(data) <= 20 * 1024 * 1024 else None
+
+
+class Missing(ValueError):
+    """A playlist that is private, deleted or never was. Ametone words it by `missing`."""
+    missing = True
+
+
+class Tracks(list):
+    """A playlist's tracks; `total`: how many it has when these are only the first of them."""
+    total: Optional[int] = None
+
+
+def _row(e: dict) -> dict:
+    """A flat yt-dlp entry as one search result."""
+    vid, thumbs = e["id"], e.get("thumbnails") or []
+    return {
+        "id": vid,
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "title": e.get("title"),
+        "author": e.get("uploader") or e.get("channel"),
+        "duration": e.get("duration"),
+        "thumbnail": thumbs[-1].get("url") if thumbs else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+    }
 
 
 class Source:
@@ -98,22 +123,43 @@ class Source:
         }
 
     def search(self, query: str, limit: int = 30) -> list:
-        out = []
         with _ydl(extract_flat=True, skip_download=True) as y:
             res = y.extract_info(f"ytsearch{int(limit)}:{query}", download=False)
-        for e in res.get("entries") or []:
-            vid = (e or {}).get("id")
-            if not vid:
-                continue
-            thumbs = e.get("thumbnails") or []
-            out.append({
-                "id": vid,
-                "url": f"https://www.youtube.com/watch?v={vid}",
-                "title": e.get("title"),
-                "author": e.get("uploader") or e.get("channel"),
-                "duration": e.get("duration"),
-                "thumbnail": thumbs[-1].get("url") if thumbs else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-            })
+        return [_row(e) for e in res.get("entries") or [] if (e or {}).get("id")]
+
+    def _list_id(self, url: str) -> Optional[str]:
+        """The playlist of a link that names only a playlist; None when it names a video, also with one beside it."""
+        try:
+            p = urlparse(url.strip() if "://" in url else "https://" + url.strip())
+        except Exception:
+            return None
+        if (p.hostname or "").lower() not in _HOSTS or p.scheme not in ("http", "https"):
+            return None
+        q = parse_qs(p.query)
+        found = (q.get("list") or [""])[0]
+        path = p.path.rstrip("/")
+        alone = path in ("/playlist", "/embed/videoseries") or (path == "/watch" and not q.get("v"))
+        return found if alone and _LIST.match(found) else None
+
+    def items(self, url: str) -> Optional[list]:
+        """The tracks of a playlist's link, as search results to pick from (Ametone's optional `items`)."""
+        found = self._list_id(url)
+        if not found:
+            return None
+        import yt_dlp
+        try:
+            with _ydl(noplaylist=False, extract_flat="in_playlist", skip_download=True, playlistend=LIST_MAX) as y:
+                i = y.extract_info(f"https://www.youtube.com/playlist?list={found}", download=False)
+                entries = [e for e in i.get("entries") or [] if e]
+        except yt_dlp.utils.DownloadError as e:
+            low = str(e).lower()
+            if any(w in low for w in ("does not exist", "private", "unviewable", "not available")):
+                raise Missing("This playlist is private or does not exist.") from e
+            raise
+        # Private and deleted videos stay in a playlist as entries nobody can open.
+        out = Tracks(_row(e) for e in entries if e.get("id") and e.get("title") not in ("[Private video]", "[Deleted video]"))
+        if len(entries) >= LIST_MAX and (i.get("playlist_count") or 0) > LIST_MAX:
+            out.total = i["playlist_count"]
         return out
 
     def fetch(self, url: str, dest_dir: str, item_id: str, progress: Callable[[float], None]) -> str:

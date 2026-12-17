@@ -141,6 +141,15 @@ class Source:
         alone = path in ("/playlist", "/embed/videoseries") or (path == "/watch" and not q.get("v"))
         return found if alone and _LIST.match(found) else None
 
+    def is_list(self, url: str) -> Optional[bool]:
+        """Whether a link names a playlist alone, from its address (Ametone's optional `is_list`); None for other links."""
+        if self._list_id(url):
+            return True
+        try:
+            return False if self.item_id(url) else None
+        except ValueError:
+            return None
+
     def items(self, url: str) -> Optional[list]:
         """The tracks of a playlist's link, as search results to pick from (Ametone's optional `items`)."""
         found = self._list_id(url)

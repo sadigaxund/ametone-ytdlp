@@ -9,7 +9,7 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
 _VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -120,12 +120,35 @@ class Source:
             "upload_date": i.get("upload_date"),  # YYYYMMDD
             "channel_id": i.get("channel_id"),
             "artist_ref": i.get("channel_id"),
+            # A music track names its artists and album; a plain video keeps its channel as the one artist.
+            "artists": [a for a in i.get("artists") or [] if a],
+            "album": i.get("album"),
+            "track": i.get("track_number"),
         }
 
     def search(self, query: str, limit: int = 30) -> list:
         with _ydl(extract_flat=True, skip_download=True) as y:
             res = y.extract_info(f"ytsearch{int(limit)}:{query}", download=False)
         return [_row(e) for e in res.get("entries") or [] if (e or {}).get("id")]
+
+    def search_songs(self, query: str, limit: int = 4) -> list:
+        """YouTube Music's song results (album versions), each with its length, artists and album; for other plugins
+        that match a track by its details."""
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import quote
+        with _ydl(extract_flat=True, skip_download=True, playlistend=int(limit)) as y:
+            res = y.extract_info(f"https://music.youtube.com/search?q={quote(query)}#songs", download=False)
+        ids = [e["id"] for e in res.get("entries") or [] if _VID.match((e or {}).get("id") or "")][: int(limit)]
+
+        def one(vid):
+            try:
+                with _ydl(skip_download=True) as y:
+                    i = y.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False, process=False)
+            except Exception:
+                return None
+            return {**_row({**i, "id": vid}), "artists": i.get("artists") or [], "album": i.get("album")}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return [r for r in pool.map(one, ids) if r]
 
     def _list_id(self, url: str) -> Optional[str]:
         """The playlist of a link that names only a playlist; None when it names a video, also with one beside it."""

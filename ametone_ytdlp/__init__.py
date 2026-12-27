@@ -9,7 +9,7 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
 _VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -77,6 +77,7 @@ class Source:
     id = "ytdlp"
     name = "YouTube"
     hint = "Paste a YouTube link or type search terms"
+    home = "https://www.youtube.com/"
 
     def item_id(self, url: str) -> Optional[str]:
         try:
@@ -137,7 +138,7 @@ class Source:
         from concurrent.futures import ThreadPoolExecutor
         from urllib.parse import quote
         with _ydl(extract_flat=True, skip_download=True, playlistend=int(limit)) as y:
-            res = y.extract_info(f"https://music.youtube.com/search?q={quote(query)}#songs", download=False)
+            res = y.extract_info(f"https://www.youtube.com/search?q={quote(query)}#songs", download=False)
         ids = [e["id"] for e in res.get("entries") or [] if _VID.match((e or {}).get("id") or "")][: int(limit)]
 
         def one(vid):

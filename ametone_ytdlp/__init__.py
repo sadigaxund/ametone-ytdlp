@@ -4,13 +4,15 @@ An Ametone source plugin (plugin API 1; the interface is described in Ametone's 
 Item ids are YouTube video ids, as Ametone always used, so tracks saved before the plugin split keep their identity.
 """
 import os
+import logging
 import re
 import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
+log = logging.getLogger("ametone.ytdlp")
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be", "music.youtube.com"}
 _VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _LIST = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
@@ -72,8 +74,18 @@ def _row(e: dict) -> dict:
     }
 
 
+def _song(r: dict) -> dict:
+    """A song of YouTube Music as one search result."""
+    artists = [a["name"] for a in r.get("artists") or [] if a.get("name")]
+    thumbs = r.get("thumbnails") or []
+    picture = re.sub(r"=w\d+-h\d+", "=w360-h360", thumbs[-1]["url"]) if thumbs else None
+    return {**_row({"id": r["videoId"], "title": r.get("title"), "uploader": ", ".join(artists), "duration": r.get("duration_seconds")}),
+            **({"thumbnail": picture} if picture else {}), "artists": artists, "album": (r.get("album") or {}).get("name")}
+
+
 class Source:
     api = 1
+    music_only = True  # search() takes music_only=False: Ametone's Music Only switch
     id = "ytdlp"
     name = "YouTube"
     hint = "Paste a YouTube link or type search terms"
@@ -127,29 +139,22 @@ class Source:
             "track": i.get("track_number"),
         }
 
-    def search(self, query: str, limit: int = 30) -> list:
+    def search(self, query: str, limit: int = 30, music_only: bool = True) -> list:
+        """Songs, or with `music_only` False every video. When the song search does not answer, every video too."""
+        if music_only:
+            try:
+                return self.search_songs(query, limit)
+            except Exception as e:
+                log.warning("The song search did not work, all videos are searched: %s", e)
         with _ydl(extract_flat=True, skip_download=True) as y:
             res = y.extract_info(f"ytsearch{int(limit)}:{query}", download=False)
         return [_row(e) for e in res.get("entries") or [] if (e or {}).get("id")]
 
     def search_songs(self, query: str, limit: int = 4) -> list:
-        """YouTube Music's song results (album versions), each with its length, artists and album; for other plugins
-        that match a track by its details."""
-        from concurrent.futures import ThreadPoolExecutor
-        from urllib.parse import quote
-        with _ydl(extract_flat=True, skip_download=True, playlistend=int(limit)) as y:
-            res = y.extract_info(f"https://www.youtube.com/search?q={quote(query)}#songs", download=False)
-        ids = [e["id"] for e in res.get("entries") or [] if _VID.match((e or {}).get("id") or "")][: int(limit)]
-
-        def one(vid):
-            try:
-                with _ydl(skip_download=True) as y:
-                    i = y.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False, process=False)
-            except Exception:
-                return None
-            return {**_row({**i, "id": vid}), "artists": i.get("artists") or [], "album": i.get("album")}
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            return [r for r in pool.map(one, ids) if r]
+        """YouTube Music's songs (album versions), each with its length, artists and album, in one request; also for
+        other plugins that match a track by its details."""
+        from ytmusicapi import YTMusic
+        return [_song(r) for r in YTMusic().search(query, filter="songs", limit=int(limit)) if _VID.match(r.get("videoId") or "")][: int(limit)]
 
     def _list_id(self, url: str) -> Optional[str]:
         """The playlist of a link that names only a playlist; None when it names a video, also with one beside it."""
